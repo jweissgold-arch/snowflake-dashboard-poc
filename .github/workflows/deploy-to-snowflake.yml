@@ -1,0 +1,64 @@
+name: Deploy to Snowflake SPCS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  IMAGE_NAME: dashboard-ui
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Install Snow CLI
+        uses: Snowflake-Labs/snowflake-cli-action@v1
+        with:
+          cli-version: "latest"
+
+      - name: Configure Snow CLI
+        run: |
+          mkdir -p ~/.snowflake
+          cat > ~/.snowflake/config.toml << EOF
+          [connections.default]
+          account = "${{ secrets.SNOWFLAKE_ACCOUNT }}"
+          user = "${{ secrets.SNOWFLAKE_USER }}"
+          authenticator = "SNOWFLAKE_JWT"
+          private_key_path = "/tmp/snowflake_key.p8"
+          database = "DASHBOARD_POC"
+          schema = "APP"
+          warehouse = "DASHBOARD_WH"
+          role = "DASHBOARD_APP_ROLE"
+          EOF
+          echo "${{ secrets.SNOWFLAKE_PRIVATE_KEY }}" > /tmp/snowflake_key.p8
+          chmod 600 /tmp/snowflake_key.p8
+
+      - name: Login to Snowflake Image Registry
+        run: |
+          REGISTRY="${{ secrets.SNOWFLAKE_ACCOUNT }}.registry.snowflakecomputing.com"
+          snow sql -q "SELECT SYSTEM\$REGISTRY_LIST_IMAGES('/DASHBOARD_POC/APP/APP_REPO')" 2>/dev/null || true
+          TOKEN=$(snow sql -q "SELECT SYSTEM\$REGISTRY_TOKEN()" --format json 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin)[0]['SYSTEM\$REGISTRY_TOKEN()'])")
+          echo "${TOKEN}" | docker login "${REGISTRY}" -u 0sessiontoken --password-stdin
+
+      - name: Build and push Docker image
+        run: |
+          REGISTRY="${{ secrets.SNOWFLAKE_ACCOUNT }}.registry.snowflakecomputing.com"
+          REPO_PATH="dashboard_poc/app/app_repo"
+          FULL_TAG="${REGISTRY}/${REPO_PATH}/${IMAGE_NAME}:latest"
+
+          docker buildx build \
+            --platform linux/amd64 \
+            --tag "${FULL_TAG}" \
+            --push \
+            .
+
+      - name: Restart SPCS service
+        run: |
+          snow sql -q "ALTER SERVICE DASHBOARD_POC.APP.DASHBOARD_APP FROM @DASHBOARD_POC.APP.SPCS_STAGE SPECIFICATION_FILE='snowday.yaml'" || echo "Service may not exist yet"

@@ -1,0 +1,18 @@
+spec:
+  containers:
+    - name: dashboard-ui
+      image: /DASHBOARD_POC/APP/APP_REPO/dashboard-ui:latest
+      env:
+        ENV: nonprod
+        APP_MODE: full-stack
+        USE_MOCK_DATA: "false"
+        IS_SNOWFLAKE_DEPLOYMENT: "true"
+        SNOWFLAKE_WAREHOUSE: DASHBOARD_WH
+  endpoint:
+    - name: ui
+      port: 3000
+      public: true
+serviceRoles:
+  - name: DASHBOARD_VIEWER
+    endpoints:
+      - ui
